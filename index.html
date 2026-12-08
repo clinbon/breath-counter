@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Breath Counter</title>
+<meta name="description" content="Counts your breaths during Wim Hof or Tummo rounds and times your holds. Runs entirely on your device.">
+<meta name="theme-color" content="#0a242c">
+<link rel="icon" href="favicon-32.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+/* VOICE calm and sparse, a companion you glance at between breaths
+   IDEA a tide gauge: every breath is a wave on the live trace
+   PICTURE a large ring counter sitting over the live breath trace
+   COLOUR glacier teal ground, ice for breathing, one ember accent for holds
+   TYPE system fonts only (SF on a Mac), light numerals; LAYOUT one column, controls under the thumb */
+:root{color-scheme:light dark;
+--bg:light-dark(#e9f3f4,#0a242c);--panel:light-dark(#ffffff,#0f3240);--ink:light-dark(#0c2a31,#e8f6f7);
+--mute:light-dark(#4b6970,#93b6bd);--ice:light-dark(#1d8391,#8fd6df);--ember:light-dark(#cf4d18,#ff8152);
+--line:light-dark(#cde0e3,#1c4a57);--soft:light-dark(rgba(29,131,145,.14),rgba(143,214,223,.16))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+main{max-width:640px;margin:0 auto}
+.band{padding:clamp(20px,4vw,36px) max(5vw,16px)}
+header.band{padding-bottom:0}
+h1{font:400 clamp(30px,6vw,40px)/1.05 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;margin:0 0 6px;text-wrap:balance}
+h2{font:600 19px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;margin:0 0 14px}
+.lede{margin:0;color:var(--mute);max-width:52ch}
+.stage{padding:18px max(5vw,16px) 8px;display:grid;gap:14px;justify-items:center}
+.ringwrap{position:relative;width:min(80vw,330px);aspect-ratio:1}
+.ring{width:100%;height:100%;display:block}
+.ring circle{fill:none;stroke-width:7}
+.track{stroke:var(--line)}
+.prog{stroke:var(--ice);stroke-linecap:round;stroke-dasharray:552.9;stroke-dashoffset:552.9;transform:rotate(-90deg);transform-origin:100px 100px;transition:stroke-dashoffset .35s ease,stroke .4s}
+body[data-phase=hold] .prog{stroke:var(--ember)}
+.readout{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+.lab{font-weight:600;color:var(--mute);font-size:15px}
+.num{font:200 clamp(64px,22vw,112px)/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+body[data-phase=hold] .num{color:var(--ember)}
+.num.pop{animation:pop .35s ease-out}
+@keyframes pop{from{transform:scale(1.08)}to{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.num.pop{animation:none}.prog{transition:none}}
+.sub{color:var(--mute);font-size:15px;max-width:16ch;margin:4px auto 0;line-height:1.3}
+.cue{min-height:1.5em;font-weight:500;color:var(--ice);text-align:center}
+.fig{position:relative;width:100%;height:110px;background:var(--panel);border-radius:14px;overflow:hidden}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+.figwrap{width:100%;display:grid;gap:4px}
+.figlab{font-size:13px;color:var(--mute)}
+.g2{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}
+.ctl{display:grid;grid-template-columns:72px minmax(0,1fr) 72px;gap:10px;width:100%}
+button{font:600 16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--ice);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.main{background:var(--ice);color:var(--bg);border-color:transparent;font-size:18px;min-height:58px}
+body[data-phase=breathe] .main,body[data-phase=ready] .main,body[data-phase=hold] .main,body[data-phase=recover] .main{background:var(--panel);color:var(--ink);border-color:var(--line)}
+.sm{font:400 20px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;min-height:58px}
+.wide{width:100%}
+body[data-phase=hold] #step{border-color:var(--ember);color:var(--ember)}
+.err{background:var(--panel);border-left:4px solid var(--ember);padding:10px 14px;border-radius:8px;margin:0;width:100%}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{font-size:13px;color:var(--mute);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:9px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.n{text-align:right}
+tr.live td{color:var(--ice);font-weight:600}
+.empty{color:var(--mute);white-space:normal}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.chips button{min-height:44px;font-weight:500}
+.chips button[aria-pressed=true]{background:var(--soft);border-color:var(--ice)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}
+label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+input[type=number],select{font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 10px;width:100%}
+input[type=range]{width:100%;accent-color:var(--ice);min-height:32px}
+.tog{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:16px;min-height:44px}
+.tog input{width:22px;height:22px;accent-color:var(--ice)}
+.calrow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center;background:var(--panel);border-radius:14px;padding:14px;margin-bottom:16px}
+.calrow p{margin:0;font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.scroll{overflow-x:auto}
+.hint{font-size:14px;color:var(--mute);margin:6px 0 0}
+footer p{margin:0 0 10px;font-size:15px;color:var(--mute)}
+.safe{color:var(--ink)!important;border-left:4px solid var(--ember);padding-left:12px}
+@media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.grid.g2{grid-template-columns:minmax(0,1fr)}.calrow{grid-template-columns:minmax(0,1fr)}table{font-size:14px}}
+</style>
+</head>
+<body data-phase="idle">
+<main>
+<header class="band">
+<h1>Breath counter</h1>
+<p class="lede">Listens through your microphone, counts the breaths in each round, then times your hold and recovery breath.</p>
+</header>
+
+<section class="stage">
+<div class="ringwrap">
+<svg viewBox="0 0 200 200" class="ring" aria-hidden="true"><circle cx="100" cy="100" r="88" class="track"/><circle cx="100" cy="100" r="88" class="prog" id="prog"/></svg>
+<div class="readout"><div id="lab" class="lab">Ready</div><div id="num" class="num" aria-live="polite">0</div><div id="sub" class="sub"></div></div>
+</div>
+<div id="cue" class="cue" aria-live="polite"></div>
+<div class="figwrap"><span class="figlab">Breath sound, last 10 seconds</span><div class="fig"><canvas id="trace"></canvas></div></div>
+<div class="ctl">
+<button id="minus" class="sm" aria-label="Remove one breath" disabled>−1</button>
+<button id="go" class="main">Start</button>
+<button id="plus" class="sm" aria-label="Add one breath" disabled>+1</button>
+</div>
+<button id="step" class="wide" disabled>Hold now</button>
+<p id="err" class="err" hidden></p>
+</section>
+
+<section class="band">
+<h2>This session</h2>
+<table><thead><tr><th>Round</th><th class="n">Breaths</th><th class="n">Hold</th></tr></thead><tbody id="rows"></tbody></table>
+</section>
+
+<section class="band">
+<h2>Settings</h2>
+<div class="chips" id="presets">
+<button data-p="wh30">Wim Hof, 30 breaths</button>
+<button data-p="wh40">Wim Hof, 40 breaths</button>
+<button data-p="free">Free count</button>
+</div>
+<div class="grid">
+<label>Breaths a round<input id="t" type="number" min="0" max="200" inputmode="numeric"></label>
+<label>Rounds<input id="r" type="number" min="0" max="20" inputmode="numeric"></label>
+<label>Recovery hold (s)<input id="rec" type="number" min="0" max="120" inputmode="numeric"></label>
+</div>
+<p class="hint">Set breaths to 0 for open counting, handy for Tummo or anything without a fixed number. Rounds at 0 runs until you press Stop.</p>
+<div class="calrow">
+<button id="cal">Calibrate</button>
+<p id="calmsg">Do this once, with the device where it will sit when you practise. It learns whether your in and out breaths sound like one sound or two.</p>
+</div>
+<div class="grid g2">
+<label>Counting
+<select id="spb"><option value="1">One sound per breath</option><option value="2">Two sounds (in, out)</option></select></label>
+<label>Sensitivity<input id="lvl" type="range" min="1" max="10" step="1"></label>
+</div>
+<label class="tog"><input id="voice" type="checkbox"> Spoken cues</label>
+<label class="tog"><input id="beep" type="checkbox"> Soft tone with each cue</label>
+</section>
+
+<section class="band">
+<h2>Past sessions</h2>
+<div id="hist" class="scroll"></div>
+<div class="row"><button id="csv">Copy as CSV</button><button id="clr">Clear history</button></div>
+<p id="csvmsg" class="hint"></p>
+</section>
+
+<footer class="band">
+<p class="safe">Practise sitting or lying down, never in or near water, while driving or standing up. Stop if you feel faint or unwell.</p>
+<p>Keep the phone or laptop about an arm's length or closer, pointing at your face. If it misses breaths, slide sensitivity up; if it counts the room, slide it down. The −1 and +1 buttons fix any miscount, and the screen is kept awake while it listens.</p>
+<p>A hold starts by itself once you go quiet after the last breath, and ends when it hears your recovery breath in. Use the button under Start if you'd rather move on by hand.</p>
+</footer>
+<span id="c1" style="color:var(--ice)" hidden></span><span id="c2" style="color:var(--ember)" hidden></span><span id="c3" style="color:var(--mute)" hidden></span>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const K='breathcount.v1.';
+const load=(k,d)=>{try{const v=localStorage.getItem(K+k);return v?JSON.parse(v):d}catch(e){return d}};
+const store=(k,v)=>{try{localStorage.setItem(K+k,JSON.stringify(v))}catch(e){}};
+const DEF={target:30,rounds:3,recover:15,spb:1,gap:350,lvl:6,voice:true,beep:true};
+const cfg=Object.assign({},DEF,load('cfg',{}));
+let hist=load('hist',[]);
+const PRE={wh30:{target:30,rounds:3,recover:15},wh40:{target:40,rounds:4,recover:15},free:{target:0,rounds:0,recover:15}};
+const sens=()=>20-1.6*cfg.lvl;
+const fmt=ms=>{const s=Math.max(0,Math.round(ms/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const C=552.9;
+
+let ac=null,stream=null,an=null,buf=null,iv=0,wake=null;
+let env=-60,floor=-60,peak=-60,trough=-60,rawOn=false,rawStart=0,above=0,below=0,pend=null,warmUntil=0,muteUntil=0;
+let phase='idle',round=0,bursts=0,count=0,lastEnd=0,holdStart=0,recEnd=0,skipUntil=0,rounds=[],cur=null,cal=null;
+const trace=[];
+
+/* ---------- audio ---------- */
+async function openMic(){
+  if(stream)return;
+  if(!ac)ac=new(window.AudioContext||window.webkitAudioContext)();
+  const r=ac.resume();
+  if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia))throw new Error('insecure');
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  await r;
+  const src=ac.createMediaStreamSource(stream),hp=ac.createBiquadFilter(),lp=ac.createBiquadFilter();
+  hp.type='highpass';hp.frequency.value=180;lp.type='lowpass';lp.frequency.value=6000;
+  an=ac.createAnalyser();an.fftSize=1024;buf=new Float32Array(an.fftSize);
+  src.connect(hp);hp.connect(lp);lp.connect(an);
+  const n=performance.now();warmUntil=n+1500;muteUntil=n+1500;env=-60;floor=-60;peak=-60;trough=-60;rawOn=false;above=below=0;pend=null;trace.length=0;
+  iv=setInterval(tick,25);
+  $('err').hidden=true;
+}
+function closeMic(){
+  clearInterval(iv);iv=0;
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;an=null;rawOn=false;pend=null;
+  if(wake){wake.release().catch(()=>{});wake=null}
+}
+function tick(){
+  if(!an)return;
+  an.getFloatTimeDomainData(buf);
+  let s=0;for(let i=0;i<buf.length;i++)s+=buf[i]*buf[i];
+  const db=10*Math.log10(s/buf.length+1e-12);
+  env+=(db>env?0.5:0.35)*(db-env);
+  const now=performance.now();
+  if(now<warmUntil)floor+=0.2*(env-floor);
+  else if(!rawOn)floor+=(env<floor?0.08:0.0005)*(env-floor);
+  const hi=floor+sens(),lo=floor+sens()*0.5;
+  if(!rawOn){
+    trough=Math.min(trough,env);
+    if(env>Math.max(hi,trough+8)&&now>=muteUntil){if(!above)above=now;if(now-above>=60){rawOn=true;rawStart=above;below=0;peak=env}}
+    else above=0;
+  }else{
+    peak=Math.max(peak,env);
+    if(env<Math.max(lo,peak-14)){if(!below)below=now;if(now-below>=60){rawOn=false;above=0;trough=env;rawSeg(rawStart,below)}}
+    else below=0;
+  }
+  if(pend&&!rawOn&&now-pend.e>cfg.gap){const p=pend;pend=null;if(p.e-p.s>=120)onSound(p.s,p.e)}
+  if(cal&&((cal.segs.length>=4&&!rawOn&&now-cal.last>3000)||now-cal.t0>45000))endCal();
+  phaseTick(now);
+  trace.push([env,hi,rawOn?1:0]);if(trace.length>400)trace.shift();
+}
+function rawSeg(s,e){
+  if(cal){cal.segs.push([s,e]);cal.last=e;return}
+  if(pend&&s-pend.e<=cfg.gap)pend.e=e;
+  else{if(pend&&pend.e-pend.s>=120)onSound(pend.s,pend.e);pend={s,e}}
+}
+
+/* ---------- round logic ---------- */
+function onSound(s,e){
+  if(phase!=='breathe'&&phase!=='ready')return;
+  if(skipUntil&&s<skipUntil){skipUntil=0;return}
+  skipUntil=0;bursts++;lastEnd=e;
+  const c=Math.floor(bursts/cfg.spb);
+  if(c!==count){count=c;pop();checkTarget();render()}
+}
+function checkTarget(){
+  if(cfg.target&&count>=cfg.target&&phase==='breathe'){phase='ready';cue('Let go, and hold.')}
+}
+function phaseTick(now){
+  if(phase==='breathe'||phase==='ready'){
+    const quiet=!rawOn&&!pend,since=now-lastEnd;
+    if(quiet&&((phase==='ready'&&since>1200)||(cfg.target&&count>=cfg.target-3&&since>2500)||(!cfg.target&&count>=5&&since>4000)))startHold(lastEnd);
+  }else if(phase==='hold'){
+    if(rawOn&&now-rawStart>=350&&rawStart>holdStart+1500)endHold(rawStart);
+  }else if(phase==='recover'&&now>=recEnd)endRecover();
+}
+function startHold(t){
+  phase='hold';holdStart=t;cur={b:count,h:0};
+  if(cfg.beep)beep(440,.12);
+  render();
+}
+function endHold(t){
+  cur.h=t-holdStart;
+  if(!cfg.recover){rounds.push(cur);cur=null;afterRound();return}
+  phase='recover';recEnd=t+cfg.recover*1000;
+  cue('Recovery breath. Hold.');
+  render();
+}
+function endRecover(){
+  rounds.push(cur);cur=null;
+  cue('And release.');
+  afterRound();
+}
+function afterRound(){
+  if(cfg.rounds&&rounds.length>=cfg.rounds){finish();return}
+  round++;bursts=0;count=0;phase='breathe';pend=null;
+  const n=performance.now();lastEnd=n;skipUntil=n+4000;
+  render();
+}
+function finish(){
+  if(phase==='hold'&&cur){cur.h=performance.now()-holdStart;rounds.push(cur)}
+  else if(phase==='recover'&&cur)rounds.push(cur);
+  cur=null;phase='done';closeMic();
+  if(rounds.length){hist.unshift({d:Date.now(),r:rounds.map(x=>({b:x.b,h:Math.round(x.h)}))});hist=hist.slice(0,100);store('hist',hist)}
+  render();renderHist();
+}
+async function start(){
+  if(cal)return;
+  if(phase!=='idle'&&phase!=='done'){finish();return}
+  if(cfg.voice&&'speechSynthesis' in window){try{speechSynthesis.speak(new SpeechSynthesisUtterance(' '))}catch(e){}}
+  try{await openMic()}catch(e){showErr(e);return}
+  rounds=[];cur=null;round=1;bursts=0;count=0;phase='breathe';pend=null;skipUntil=0;
+  lastEnd=performance.now()+1500;
+  keepAwake();cue('Begin.');render();
+}
+
+/* ---------- cues ---------- */
+function beep(f=528,d=.18){
+  if(!ac)return;
+  try{
+    const t=ac.currentTime,o=ac.createOscillator(),g=ac.createGain();
+    o.frequency.value=f;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.2,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+d);
+    o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+d+.05);
+    muteUntil=Math.max(muteUntil,performance.now()+d*1000+300);
+  }catch(e){}
+}
+function cue(text){
+  $('cue').textContent=text;
+  if(cfg.beep)beep();
+  if(cfg.voice&&'speechSynthesis' in window){
+    try{
+      const u=new SpeechSynthesisUtterance(text),n=performance.now();
+      u.lang='en-GB';u.rate=.95;
+      /* on-device voices only, so cue text never goes to an online speech service */
+      const vs=speechSynthesis.getVoices().filter(v=>v.localService),v=vs.find(v=>/^en[-_]GB/.test(v.lang))||vs.find(v=>/^en/.test(v.lang));
+      if(!v)return;u.voice=v;
+      muteUntil=Math.max(muteUntil,n+700+text.length*75);
+      u.onend=()=>{muteUntil=performance.now()+350};
+      speechSynthesis.speak(u);
+    }catch(e){}
+  }
+}
+async function keepAwake(){try{wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null})}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&stream&&!wake)keepAwake()});
+function showErr(e){
+  const m=$('err');m.hidden=false;
+  m.textContent=e&&e.name==='NotAllowedError'?"Microphone access was refused. Allow it for this page in your browser's settings, then press Start again."
+    :e&&e.message==='insecure'?"This browser won't share the microphone with this page. Open it in Chrome or Safari from an https:// address, or on a Mac open the file in Chrome."
+    :e&&e.name==='NotFoundError'?"No microphone was found on this device.":"Couldn't start the microphone: "+(e&&e.message||e);
+}
+
+/* ---------- calibration ---------- */
+async function calibrate(){
+  if(cal){endCal();return}
+  if(phase!=='idle'&&phase!=='done')return;
+  try{await openMic()}catch(e){showErr(e);return}
+  cal={segs:[],t0:performance.now(),last:0};
+  $('cal').textContent='Done';
+  $('calmsg').textContent='Listening. Wait a second, take five breaths just as you would in a round, then stay quiet.';
+}
+function endCal(){
+  const segs=cal.segs;cal=null;closeMic();$('cal').textContent='Calibrate';
+  if(segs.length<3){$('calmsg').textContent='I only heard '+segs.length+' sound'+(segs.length===1?'':'s')+'. Bring the device closer or slide sensitivity up, then try again.';return}
+  const res={1:[],2:[]};
+  for(const G of [120,200,300,400,550,700]){
+    const m=[];
+    for(const [s,e] of segs){if(m.length&&s-m[m.length-1][1]<=G)m[m.length-1][1]=e;else m.push([s,e])}
+    const n=m.filter(x=>x[1]-x[0]>=120).length;
+    for(const spb of [1,2])res[spb].push({G,n,err:Math.abs(n/spb-5)});
+  }
+  /* among equally good settings, take the one with most margin either side */
+  const pick=spb=>{const m=Math.min(...res[spb].map(r=>r.err)),ok=res[spb].filter(r=>r.err===m);
+    const r=spb===1?ok[Math.floor((ok.length-1)/2)]:ok[0];return Object.assign({spb,sc:m+(spb===2?.05:ok.length<2?.1:0)},r)};
+  const a=pick(1),b=pick(2),best=a.sc<=b.sc?a:b;
+  cfg.spb=best.spb;cfg.gap=best.G;store('cfg',cfg);syncForm();
+  $('calmsg').textContent=(best.spb===1?'Heard '+best.n+' breaths, each in and out blending into one sound, so I’ll count one sound per breath.'
+    :'Heard '+best.n+' separate sounds, in and out, so I’ll count two sounds per breath.')+(best.sc>1?' The pattern was a bit uneven, so another go a little closer may help.':' All set.');
+}
+
+/* ---------- display ---------- */
+function setRing(p){$('prog').style.strokeDashoffset=C*(1-Math.min(Math.max(p,0),1))}
+function pop(){const n=$('num');n.classList.remove('pop');void n.offsetWidth;n.classList.add('pop')}
+function render(){
+  const L=$('lab'),N=$('num'),U=$('sub');
+  document.body.dataset.phase=phase;
+  const of=cfg.rounds?' of '+cfg.rounds:'';
+  if(phase==='idle'){L.textContent='Ready';N.textContent='0';U.textContent=cfg.target?cfg.target+' breaths a round':'Open count';setRing(0)}
+  else if(phase==='breathe'||phase==='ready'){
+    L.textContent='Round '+round+of;N.textContent=count;
+    U.textContent=phase==='ready'?'let go and hold':cfg.target?'of '+cfg.target+' breaths':'breaths';
+    setRing(cfg.target?count/cfg.target:(count%10)/10);
+  }
+  else if(phase==='hold'){L.textContent='Round '+round+' hold';U.textContent='breathe in to end it'}
+  else if(phase==='recover'){L.textContent='Recovery breath';U.textContent='seconds left, holding in'}
+  else if(phase==='done'){
+    const best=rounds.length?Math.max(...rounds.map(r=>r.h)):0;
+    L.textContent='Session done';N.textContent=rounds.length;
+    U.textContent=rounds.length?(rounds.length===1?'round':'rounds')+', best hold '+fmt(best):'no full rounds recorded';setRing(rounds.length?1:0);
+  }
+  const live=['breathe','ready','hold','recover'].includes(phase);
+  $('go').textContent=live?'Stop':'Start';
+  const st=$('step');st.disabled=!live;
+  st.textContent=phase==='hold'?'End hold now':phase==='recover'?'Release now':'Start hold now';
+  $('plus').disabled=$('minus').disabled=!(phase==='breathe'||phase==='ready');
+  if(!live&&phase!=='done')$('cue').textContent='';
+  renderRounds();
+}
+function renderRounds(){
+  const rows=rounds.map((r,i)=>'<tr><td>'+(i+1)+'</td><td class="n">'+r.b+'</td><td class="n">'+fmt(r.h)+'</td></tr>');
+  if(phase==='breathe'||phase==='ready')rows.push('<tr class="live"><td>'+round+'</td><td class="n">'+count+'</td><td class="n">…</td></tr>');
+  if((phase==='hold'||phase==='recover')&&cur)rows.push('<tr class="live"><td>'+round+'</td><td class="n">'+cur.b+'</td><td class="n" id="livehold">'+(phase==='recover'?fmt(cur.h):'…')+'</td></tr>');
+  $('rows').innerHTML=rows.join('')||'<tr><td colspan="3" class="empty">Rounds appear here as you go.</td></tr>';
+}
+function renderHist(){
+  $('clr').hidden=$('csv').hidden=!hist.length;
+  if(!hist.length){$('hist').innerHTML='<p class="empty">Finished sessions are kept on this device.</p>';return}
+  $('hist').innerHTML='<table><thead><tr><th>Date</th><th class="n">Rounds</th><th class="n">Breaths</th><th class="n">Best hold</th><th class="n">Average</th></tr></thead><tbody>'+
+    hist.slice(0,30).map(s=>{
+      const hs=s.r.map(r=>r.h),d=new Date(s.d);
+      return '<tr><td>'+d.toLocaleDateString('en-GB',{day:'numeric',month:'short'})+' '+d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+
+        '</td><td class="n">'+s.r.length+'</td><td class="n">'+Math.round(s.r.reduce((a,r)=>a+r.b,0)/s.r.length)+
+        '</td><td class="n">'+fmt(Math.max(...hs))+'</td><td class="n">'+fmt(hs.reduce((a,b)=>a+b,0)/hs.length)+'</td></tr>';
+    }).join('')+'</tbody></table>';
+}
+
+/* live trace and timers */
+const cv=$('trace'),cx=cv.getContext('2d');
+const ro=new ResizeObserver(()=>{const d=window.devicePixelRatio||1;cv.width=Math.round(cv.clientWidth*d);cv.height=Math.round(cv.clientHeight*d)});
+ro.observe(cv);
+let col={},colAt=0;
+function frame(t){
+  const now=performance.now();
+  if(phase==='hold'){$('num').textContent=fmt(now-holdStart);setRing(((now-holdStart)%60000)/60000)}
+  else if(phase==='recover'){const r=Math.max(0,recEnd-now);$('num').textContent=Math.ceil(r/1000);setRing(r/(cfg.recover*1000))}
+  if(t-colAt>1000){colAt=t;col={ice:getComputedStyle($('c1')).color,ember:getComputedStyle($('c2')).color,mute:getComputedStyle($('c3')).color}}
+  draw();
+  requestAnimationFrame(frame);
+}
+function draw(){
+  const W=cv.width,H=cv.height;cx.clearRect(0,0,W,H);
+  const n=trace.length;if(!n)return;
+  const lo=floor-6,hi=floor+Math.max(sens()*3,24),step=W/399;
+  const y=v=>H-.06*H-Math.min(Math.max((v-lo)/(hi-lo),0),1)*H*.78;
+  const x=i=>W-(n-1-i)*step;
+  cx.globalAlpha=.16;cx.fillStyle=col.ice;
+  for(let i=0;i<n;i++)if(trace[i][2])cx.fillRect(x(i),0,step+1,H);
+  cx.globalAlpha=.9;cx.beginPath();cx.moveTo(x(0),H);
+  for(let i=0;i<n;i++)cx.lineTo(x(i),y(trace[i][0]));
+  cx.lineTo(x(n-1),H);cx.closePath();cx.fillStyle=phase==='hold'?col.ember:col.ice;cx.globalAlpha=.55;cx.fill();
+  cx.globalAlpha=.8;cx.setLineDash([4*devicePixelRatio,4*devicePixelRatio]);cx.strokeStyle=col.mute;cx.lineWidth=devicePixelRatio;
+  cx.beginPath();for(let i=0;i<n;i++){const yy=y(trace[i][1]);i?cx.lineTo(x(i),yy):cx.moveTo(x(i),yy)}cx.stroke();
+  cx.setLineDash([]);cx.globalAlpha=1;
+}
+
+/* ---------- settings ---------- */
+function syncForm(){
+  $('t').value=cfg.target;$('r').value=cfg.rounds;$('rec').value=cfg.recover;$('spb').value=cfg.spb;$('lvl').value=cfg.lvl;
+  $('voice').checked=cfg.voice;$('beep').checked=cfg.beep;
+  for(const b of document.querySelectorAll('#presets button')){const p=PRE[b.dataset.p];b.setAttribute('aria-pressed',p.target===cfg.target&&p.rounds===cfg.rounds&&p.recover===cfg.recover)}
+}
+const num=(id,lo,hi)=>{const v=parseInt($(id).value,10);return isNaN(v)?lo:Math.min(Math.max(v,lo),hi)};
+function readForm(){
+  cfg.target=num('t',0,200);cfg.rounds=num('r',0,20);cfg.recover=num('rec',0,120);
+  const spb=+$('spb').value;if(spb!==cfg.spb){cfg.spb=spb;cfg.gap=spb===1?350:120}
+  cfg.lvl=num('lvl',1,10);cfg.voice=$('voice').checked;cfg.beep=$('beep').checked;
+  store('cfg',cfg);syncForm();if(phase==='idle'||phase==='done')render();else checkTarget();
+}
+for(const id of ['t','r','rec','spb','lvl','voice','beep'])$(id).addEventListener('change',readForm);
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;Object.assign(cfg,PRE[b.dataset.p]);store('cfg',cfg);syncForm();if(phase==='idle'||phase==='done')render()});
+
+/* ---------- buttons ---------- */
+$('go').addEventListener('click',start);
+$('cal').addEventListener('click',calibrate);
+$('plus').addEventListener('click',()=>{bursts=(count+1)*cfg.spb;count++;lastEnd=performance.now();checkTarget();render()});
+$('minus').addEventListener('click',()=>{if(count>0){count--;bursts=count*cfg.spb;if(phase==='ready'&&count<cfg.target)phase='breathe';render()}});
+$('step').addEventListener('click',()=>{
+  const n=performance.now();
+  if(phase==='breathe'||phase==='ready')startHold(n);
+  else if(phase==='hold')endHold(n);
+  else if(phase==='recover')endRecover();
+});
+let clrT=0;
+$('clr').addEventListener('click',()=>{
+  if(!clrT){$('clr').textContent='Tap again to clear';clrT=setTimeout(()=>{clrT=0;$('clr').textContent='Clear history'},4000);return}
+  clearTimeout(clrT);clrT=0;$('clr').textContent='Clear history';hist=[];store('hist',hist);renderHist();
+});
+$('csv').addEventListener('click',()=>{
+  const lines=['date,round,breaths,hold_seconds'];
+  for(const s of hist){const d=new Date(s.d),ds=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+    s.r.forEach((r,i)=>lines.push(ds+','+(i+1)+','+r.b+','+Math.round(r.h/1000)))}
+  const txt=lines.join('\n');
+  (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>{$('csvmsg').textContent='Copied '+(lines.length-1)+' rounds.'},()=>{$('csvmsg').textContent='Copy was blocked by the browser.'});
+});
+
+syncForm();render();renderHist();requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
