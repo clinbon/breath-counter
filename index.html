@@ -48,6 +48,9 @@ body[data-phase=hold] .num{color:var(--ember)}
 .fig{position:relative;width:100%;height:110px;background:var(--panel);border-radius:14px;overflow:hidden}
 .fig>canvas{position:absolute;inset:0;width:100%;height:100%}
 .figwrap{width:100%;display:grid;gap:4px}
+.micmsg{margin:0;font-size:14px;font-weight:600;color:var(--ember);text-align:center}
+body[data-phase=hold] .ringwrap{cursor:pointer}
+body[data-phase=hold] #step{background:var(--ember);color:var(--bg);border-color:transparent;min-height:58px;font-size:18px}
 .figlab{font-size:13px;color:var(--mute)}
 .g2{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}
 .ctl{display:grid;grid-template-columns:72px minmax(0,1fr) 72px;gap:10px;width:100%}
@@ -93,11 +96,12 @@ footer p{margin:0 0 10px;font-size:15px;color:var(--mute)}
 </header>
 
 <section class="stage">
-<div class="ringwrap">
+<div class="ringwrap" id="ring">
 <svg viewBox="0 0 200 200" class="ring" aria-hidden="true"><circle cx="100" cy="100" r="88" class="track"/><circle cx="100" cy="100" r="88" class="prog" id="prog"/></svg>
 <div class="readout"><div id="lab" class="lab">Ready</div><div id="num" class="num" aria-live="polite">0</div><div id="sub" class="sub"></div></div>
 </div>
 <div id="cue" class="cue" aria-live="polite"></div>
+<p id="micmsg" class="micmsg" role="status" hidden></p>
 <div class="figwrap"><span class="figlab">Breath sound, last 10 seconds</span><div class="fig"><canvas id="trace"></canvas></div></div>
 <div class="ctl">
 <button id="minus" class="sm" aria-label="Remove one breath" disabled>−1</button>
@@ -149,7 +153,8 @@ footer p{margin:0 0 10px;font-size:15px;color:var(--mute)}
 <footer class="band">
 <p class="safe">Practise sitting or lying down, never in or near water, while driving or standing up. Stop if you feel faint or unwell.</p>
 <p>Keep the phone or laptop about an arm's length or closer, pointing at your face. If it misses breaths, slide sensitivity up; if it counts the room, slide it down. The −1 and +1 buttons fix any miscount, and the screen is kept awake while it listens.</p>
-<p>A hold starts by itself once you reach your breath count and go quiet. It keeps timing, with no limit, until it hears a clear breath in, or you press End hold now. Small sounds like a swallow won't end it. If it ever undercounts and you're already holding, press Start hold now: the hold is timed from your last breath.</p>
+<p>A hold starts by itself once you reach your breath count and go quiet. During the hold it stops listening and keeps timing, with no limit, until you tap End hold now or the ring as you take your recovery breath. If it ever undercounts and you're already holding, press Start hold now: the hold is timed from your last breath.</p>
+<p>If the microphone drops out, for example when another app or a call takes it, the app notices within a couple of seconds and reconnects without losing your round.</p>
 </footer>
 <span id="c1" style="color:var(--ice)" hidden></span><span id="c2" style="color:var(--ember)" hidden></span><span id="c3" style="color:var(--mute)" hidden></span>
 </main>
@@ -170,39 +175,81 @@ const C=552.9;
 
 let ac=null,stream=null,an=null,buf=null,iv=0,wake=null;
 let env=-60,floor=-60,peak=-60,trough=-60,rawOn=false,rawStart=0,above=0,below=0,pend=null,warmUntil=0,muteUntil=0;
-let peaks=[],lastStart=0;
+let lastStart=0;
 let phase='idle',round=0,bursts=0,count=0,lastEnd=0,holdStart=0,recEnd=0,skipUntil=0,rounds=[],cur=null,cal=null;
 const trace=[];
 
 /* ---------- audio ---------- */
+const MIC={audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}};
+let src=null,hp=null,deadFor=0,lastSig=NaN,restarting=false,lastRestart=0,restarts=0,heardSince=true;
 async function openMic(){
   if(stream)return;
   if(!ac)ac=new(window.AudioContext||window.webkitAudioContext)();
   const r=ac.resume();
   if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia))throw new Error('insecure');
-  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  stream=await navigator.mediaDevices.getUserMedia(MIC);
   await r;
-  const src=ac.createMediaStreamSource(stream),hp=ac.createBiquadFilter(),lp=ac.createBiquadFilter();
-  hp.type='highpass';hp.frequency.value=180;lp.type='lowpass';lp.frequency.value=6000;
-  an=ac.createAnalyser();an.fftSize=1024;buf=new Float32Array(an.fftSize);
-  src.connect(hp);hp.connect(lp);lp.connect(an);
+  if(!hp){
+    hp=ac.createBiquadFilter();const lp=ac.createBiquadFilter();
+    hp.type='highpass';hp.frequency.value=180;lp.type='lowpass';lp.frequency.value=6000;
+    an=ac.createAnalyser();an.fftSize=1024;buf=new Float32Array(an.fftSize);
+    hp.connect(lp);lp.connect(an);
+  }
+  attach(stream);
   const n=performance.now();warmUntil=n+1500;muteUntil=n+1500;env=-60;floor=-60;peak=-60;trough=-60;rawOn=false;above=below=0;pend=null;trace.length=0;
+  deadFor=0;lastSig=NaN;
   iv=setInterval(tick,25);
   $('err').hidden=true;
 }
+function attach(st){
+  if(src){try{src.disconnect()}catch(e){}}
+  src=ac.createMediaStreamSource(st);src.connect(hp);
+  for(const t of st.getAudioTracks()){t.onended=()=>restartMic();t.onmute=()=>setTimeout(()=>{if(t.muted)restartMic()},800)}
+}
+/* the microphone can drop out (another app or a call takes it, the system pauses audio, the screen sleeps).
+   When the input goes digitally silent or stops changing, reconnect it without losing the round. */
+async function restartMic(silence){
+  if(restarting||!stream||!ac)return;
+  const n=performance.now();if(n-lastRestart<3000)return;
+  /* if the last reconnect brought back no sound at all, the microphone may simply mute itself in silence: don't keep cycling it */
+  if(silence&&!heardSince){if(deadFor>=1500&&$('micmsg').hidden)micNote('No sound from the microphone. If this lasts, press Stop, then Start again.');return}
+  heardSince=false;
+  restarting=true;lastRestart=n;restarts++;
+  micNote('Microphone dropped out, reconnecting…');
+  try{
+    if(ac.state!=='running')await ac.resume().catch(()=>{});
+    const old=stream;
+    const fresh=await navigator.mediaDevices.getUserMedia(MIC);
+    old.getTracks().forEach(t=>{t.onended=null;t.onmute=null;t.stop()});
+    if(!iv){fresh.getTracks().forEach(t=>t.stop());return}
+    stream=fresh;attach(fresh);
+    const m=performance.now();warmUntil=m+800;muteUntil=Math.max(muteUntil,m+800);deadFor=0;lastSig=NaN;rawOn=false;above=below=0;
+    micNote('Microphone reconnected.',4000);
+  }catch(e){micNote("Couldn't reconnect the microphone. Press Stop, then Start again.")}
+  finally{restarting=false}
+}
+let micT=0;
+function micNote(t,ms){const m=$('micmsg');m.textContent=t;m.hidden=false;clearTimeout(micT);if(ms)micT=setTimeout(()=>{m.hidden=true},ms)}
 function closeMic(){
   clearInterval(iv);iv=0;
-  if(stream)stream.getTracks().forEach(t=>t.stop());
-  stream=null;an=null;rawOn=false;pend=null;
+  if(stream)stream.getTracks().forEach(t=>{t.onended=null;t.onmute=null;t.stop()});
+  if(src){try{src.disconnect()}catch(e){}src=null}
+  stream=null;rawOn=false;pend=null;$('micmsg').hidden=true;
   if(wake){wake.release().catch(()=>{});wake=null}
 }
 function tick(){
-  if(!an)return;
+  if(!an||!stream)return;
   an.getFloatTimeDomainData(buf);
   let s=0;for(let i=0;i<buf.length;i++)s+=buf[i]*buf[i];
   const db=10*Math.log10(s/buf.length+1e-12);
-  env+=(db>env?0.5:0.35)*(db-env);
   const now=performance.now();
+  /* watchdog: a live microphone is never perfectly silent and never returns the same samples twice */
+  const sig=buf[3]+buf[211]*3+buf[517]*7+buf[1001]*11;
+  if(db<-100||sig===lastSig)deadFor+=25;else{deadFor=0;if(!heardSince){heardSince=true;if($('micmsg').textContent.startsWith('No sound'))$('micmsg').hidden=true}}
+  lastSig=sig;
+  if(ac.state==='suspended'||ac.state==='interrupted')ac.resume().catch(()=>{});
+  if(deadFor>=1500)restartMic(true);
+  env+=(db>env?0.5:0.35)*(db-env);
   if(now<warmUntil)floor+=0.2*(env-floor);
   else if(!rawOn)floor+=(env<floor?0.08:0.0005)*(env-floor);
   const hi=floor+sens(),lo=floor+sens()*0.5;
@@ -226,7 +273,6 @@ function rawSeg(s,e,pk){
   else{if(pend&&pend.e-pend.s>=120)onSound(pend.s,pend.e,pend.p);pend={s,e,p:pk}}
 }
 /* typical loudness of this session's breaths, used to tell a real breath in from small noises during a hold */
-function breathRef(){if(peaks.length<5)return null;const a=[...peaks].sort((x,y)=>x-y);return a[a.length>>1]}
 
 /* ---------- round logic ---------- */
 function onSound(s,e,pk){
@@ -235,7 +281,7 @@ function onSound(s,e,pk){
   skipUntil=0;
   /* a sound starting too soon after the last one belongs to the same breath (or the same half breath) */
   if(lastStart&&s-lastStart<(cfg.spb===1?1100:350)){lastEnd=Math.max(lastEnd,e);return}
-  lastStart=s;peaks.push(pk);if(peaks.length>15)peaks.shift();
+  lastStart=s;
   bursts++;lastEnd=e;
   const c=Math.floor(bursts/cfg.spb);
   if(c!==count){count=c;pop();checkTarget();render()}
@@ -247,9 +293,6 @@ function phaseTick(now){
   if(phase==='breathe'||phase==='ready'){
     const quiet=!rawOn&&!pend,since=now-lastEnd;
     if(quiet&&((phase==='ready'&&since>1200)||(!cfg.target&&count>=5&&since>4000)))startHold(lastEnd);
-  }else if(phase==='hold'){
-    const ref=breathRef();
-    if(rawOn&&now-rawStart>=500&&rawStart>holdStart+5000&&(ref===null||peak>=ref-12))endHold(rawStart);
   }else if(phase==='recover'&&now>=recEnd)endRecover();
 }
 function startHold(t){
@@ -287,7 +330,7 @@ async function start(){
   if(phase!=='idle'&&phase!=='done'){finish();return}
   if(cfg.voice&&'speechSynthesis' in window){try{speechSynthesis.speak(new SpeechSynthesisUtterance(' '))}catch(e){}}
   try{await openMic()}catch(e){showErr(e);return}
-  rounds=[];cur=null;round=1;bursts=0;count=0;phase='breathe';pend=null;skipUntil=0;peaks=[];lastStart=0;
+  rounds=[];cur=null;round=1;bursts=0;count=0;phase='breathe';pend=null;skipUntil=0;lastStart=0;
   lastEnd=performance.now()+1500;
   keepAwake();cue('Begin.');render();
 }
@@ -368,7 +411,7 @@ function render(){
     U.textContent=phase==='ready'?'let go and hold':cfg.target?'of '+cfg.target+' breaths':'breaths';
     setRing(cfg.target?count/cfg.target:(count%10)/10);
   }
-  else if(phase==='hold'){L.textContent='Round '+round+' hold';U.textContent='breathe in to end it'}
+  else if(phase==='hold'){L.textContent='Round '+round+' hold';U.textContent='tap here or End hold when you breathe in'}
   else if(phase==='recover'){L.textContent='Recovery breath';U.textContent='seconds left, holding in'}
   else if(phase==='done'){
     const best=rounds.length?Math.max(...rounds.map(r=>r.h)):0;
@@ -448,6 +491,7 @@ $('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(
 
 /* ---------- buttons ---------- */
 $('go').addEventListener('click',start);
+$('ring').addEventListener('click',()=>{if(phase==='hold')endHold(performance.now())});
 $('cal').addEventListener('click',calibrate);
 $('plus').addEventListener('click',()=>{bursts=(count+1)*cfg.spb;count++;lastEnd=performance.now();checkTarget();render()});
 $('minus').addEventListener('click',()=>{if(count>0){count--;bursts=count*cfg.spb;if(phase==='ready'&&count<cfg.target)phase='breathe';render()}});
